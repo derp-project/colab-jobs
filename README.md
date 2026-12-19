@@ -43,13 +43,19 @@ sh $P/bin/run_job.sh myp-x T4 launch_x.py results/colab/2026-12-19-x "what this 
 Run it in the background (it polls for as long as the job runs). Options, as environment
 variables: `CAP_MIN` (default 120), `POLL_S` (120), `EXTRA="file ..."` (more files to copy to
 /content), `NOBUNDLE=1` (reuse the existing bundle, e.g. for a chain of jobs on one commit),
-`REATTACH=1` (resume a job whose driver died while the session lives on). After a session whose
+`REATTACH=1` (resume a job whose driver died while the session lives on), `COPY_EACH_POLL=0` (copy
+`results/` back only at the end, for jobs that write large files there; also settable in
+`colab-jobs.conf`), `COPY_TIMEOUT` (seconds allowed for the first copy and the last, default 1800).
+Every `colab`, ssh and scp call has a kill timer, and a `colab sessions` that fails counts as
+"unknown", never as "the session is gone", so a flaky CLI cannot make the driver skip the stop. After a session whose
 driver died and whose session is gone: `sh $P/bin/ledger_row.sh NAME GPU STATUS PURPOSE`.
 
 ## Tests
 
 `sh tests/test_launch_common.sh` (no VM): the example launcher dry-runs to valid bash, and the
-`run`, `fetch` and `wait_for` helpers behave.
+`run`, `fetch` and `wait_for` helpers behave. `sh tests/test_run_job.sh` (no VM, about 10 s): the
+driver against stub `colab`/`ssh`/`scp`, including a `colab sessions` that fails right after
+`new` and during a poll (both leaked a billing session before 2026-12-19).
 
 ## Not yet
 

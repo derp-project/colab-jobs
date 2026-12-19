@@ -21,6 +21,13 @@
 # first driver wrote (WORK_DIR/colab-NAME.state), or is left as "?".
 #
 # Never ssh to NAME after it has been stopped: `colab ssh` re-creates a missing session.
+#
+# Every colab, ssh and scp call runs under a kill timer (`tmo`): from a laptop, about one CLI call
+# in three has been seen to hang or drop, and a hung call would otherwise stall the driver past
+# its cap with the session billing. A failed `colab sessions` is "unknown", never "absent": only a
+# listing that succeeded and lacks NAME counts as the session being gone, so a transient CLI
+# failure cannot make the driver skip the stop. COPY_EACH_POLL=0 (env or colab-jobs.conf) copies
+# results/ back only at the end, for jobs that write large files there.
 set -u
 CJ=$(cd "$(dirname "$0")/.." && pwd)                     # this tool's repository
 [ -f colab-jobs.conf ] || { echo "run from the project root (no colab-jobs.conf here)" >&2; exit 2; }
@@ -34,13 +41,33 @@ SESSION_PREFIX=${SESSION_PREFIX:-}
 [ $# -eq 5 ] || { echo "usage: $0 NAME GPU LAUNCHER OUT PURPOSE" >&2; exit 2; }
 NAME=$1; GPU=$2; LAUNCHER=$3; OUT=$4; PURPOSE=$5
 CAP_MIN=${CAP_MIN:-120}; POLL_S=${POLL_S:-120}; EXTRA=${EXTRA:-}; REATTACH=${REATTACH:-0}
+COPY_EACH_POLL=${COPY_EACH_POLL:-1}; COPY_TIMEOUT=${COPY_TIMEOUT:-1800}
 C=${COLAB_CLI:-$HOME/.venv/bin/colab}; K=${COLAB_SSH_KEY:-$HOME/.ssh/colab_ed25519}
 BUNDLE=$WORK_DIR/$PROJECT.zip; STATE=$WORK_DIR/colab-$NAME.state
-SSH() { sh "$CJ/bin/cssh.sh" "$NAME" "$@"; }
-SCP() { scp -q -i "$K" -o "ProxyCommand=$C ssh --proxy-mode -s $NAME -i $K" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$@"; }
+# tmo SECONDS CMD...: run CMD (an executable, not a shell function), killed after SECONDS. perl's
+# alarm survives exec, so CMD keeps the pid and `$(...)` returns as soon as it ends.
+tmo() { perl -e '$t = shift; alarm $t; exec @ARGV or exit 127' "$@"; }
+SSH() { tmo 120 sh "$CJ/bin/cssh.sh" "$NAME" "$@"; }
+SSHOPTS="-o ConnectTimeout=60 -o ServerAliveInterval=30 -o ServerAliveCountMax=4"
+SCP() { t=$1; shift; tmo "$t" scp -q -i "$K" -o "ProxyCommand=$C ssh --proxy-mode -s $NAME -i $K" $SSHOPTS -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$@"; }
 log() { echo "$(date '+%H:%M:%S') $*"; }
-balance() { $C usage 2>/dev/null | sed -n 's/^Current balance: \([0-9.]*\).*/\1/p'; }
-has_session() { $C sessions 2>&1 | grep -q -- "^\[$1\]"; }
+balance() { tmo 60 $C usage 2>/dev/null | sed -n 's/^Current balance: \([0-9.]*\).*/\1/p'; }
+# The session list, or failure. Three tries, so one dropped call is not taken for an answer.
+SESSIONS_OUT=""
+list_sessions() {
+  for _i in 1 2 3; do
+    SESSIONS_OUT=$(tmo 60 $C sessions 2>&1) && return 0
+    sleep "${SESSIONS_RETRY_S:-10}"
+  done
+  return 1
+}
+# session_state NAME: prints present, absent or unknown (the listing itself failed).
+session_state() {
+  list_sessions || { echo unknown; return; }
+  if printf '%s\n' "$SESSIONS_OUT" | names_in | grep -qxF -- "$1"; then echo present; else echo absent; fi
+}
+names_in() { sed -n 's/^\[\([^]]*\)\].*/\1/p'; }   # exact names, matched whole (never grep -w)
+session_names() { list_sessions && printf '%s\n' "$SESSIONS_OUT" | names_in; }
 CREATED=0; GONE=0; STATUS="not started"; T_START=$(date +%s)
 
 case $NAME in "$SESSION_PREFIX"*) ;; *) echo "session name must start with '$SESSION_PREFIX'" >&2; exit 2 ;; esac
@@ -50,22 +77,27 @@ LB=$(basename "$LP")
 mkdir -p "$WORK_DIR" "$(dirname "$LEDGER")"
 
 # The account may be shared with other projects: list their sessions, never touch them.
-others=$($C sessions 2>&1 | sed -n 's/^\[\([^]]*\)\].*/\1/p' | grep -v -- "^$SESSION_PREFIX" | tr '\n' ' ')
+others=$(session_names | grep -v -- "^$SESSION_PREFIX" | tr '\n' ' ')
 [ -n "$others" ] && log "note: other sessions on this account (left alone): $others"
 others_seen() {   # other projects' sessions now, merged into OTHERS_SEEN (they share the balance)
-  for o in $($C sessions 2>&1 | sed -n 's/^\[\([^]]*\)\].*/\1/p' | grep -v -- "^$SESSION_PREFIX"); do
+  for o in $(session_names | grep -v -- "^$SESSION_PREFIX"); do
     case " $OTHERS_SEEN " in *" $o "*) ;; *) OTHERS_SEEN="$OTHERS_SEEN $o" ;; esac
   done
 }
 OTHERS_SEEN=""; others_seen
 
 if [ "$REATTACH" = 1 ]; then
-  has_session "$NAME" || { echo "session $NAME does not exist; nothing to reattach to" >&2; exit 2; }
+  st=$(session_state "$NAME")
+  [ "$st" = present ] || { echo "session $NAME is $st (colab sessions); nothing to reattach to" >&2; exit 2; }
   B0=$(sed -n 's/^balance_before=//p' "$STATE" 2>/dev/null); B0=${B0:-?}; T_START=$(sed -n 's/^t_start=//p' "$STATE" 2>/dev/null || date +%s)
   T_START=${T_START:-$(date +%s)}
   CREATED=1; STATUS="running (reattached)"; log "reattach $NAME: balance before ${B0}"
 else
-  if has_session "$NAME"; then echo "session $NAME already exists; refusing (REATTACH=1 to resume it)" >&2; exit 2; fi
+  st=$(session_state "$NAME")
+  case $st in
+    present) echo "session $NAME already exists; refusing (REATTACH=1 to resume it)" >&2; exit 2 ;;
+    unknown) echo "colab sessions failed three times; not starting (logged in? network?)" >&2; exit 2 ;;
+  esac
   B0=$(balance); log "start $NAME ($GPU): balance $B0"
   [ -n "$B0" ] || { echo "could not read balance (logged in? run: $C sessions)" >&2; exit 2; }
   printf 'balance_before=%s\nt_start=%s\ngpu=%s\n' "$B0" "$T_START" "$GPU" > "$STATE"
@@ -80,9 +112,14 @@ command -v caffeinate >/dev/null 2>&1 && { caffeinate -ims -w $$ & }
 finish() {
   trap - EXIT INT TERM HUP
   if [ $CREATED = 1 ] && [ $GONE = 0 ]; then
-    log "stop: $($C stop -s "$NAME" 2>&1 | grep -v -i update | tail -1)"
+    for _i in 1 2 3; do
+      log "stop: $(tmo 180 $C stop -s "$NAME" 2>&1 | grep -v -i update | tail -1)"
+      st=$(session_state "$NAME"); [ "$st" = absent ] && break
+      log "  session $NAME is $st after stop; trying again"; sleep 20
+    done
+    [ "$st" = absent ] || { log "STOP NOT CONFIRMED for $NAME: stop it by hand ($C stop -s $NAME)"; STATUS="$STATUS; STOP NOT CONFIRMED"; }
   fi
-  log "sessions now: $($C sessions 2>&1 | grep '^\[' | tr '\n' ' ')"
+  log "sessions now: $(session_names | tr '\n' ' ')"
   others_seen
   # Colab reports one balance per account: while another project's session ran, "Spent" includes
   # its units too. Say so in the row rather than leave a wrong figure unmarked.
@@ -101,15 +138,18 @@ trap 'STATUS="interrupted"; exit 1' INT TERM HUP
 
 if [ "$REATTACH" != 1 ]; then
   case $GPU in cpu|CPU) GPUFLAG="" ;; *) GPUFLAG="--gpu $GPU" ;; esac
-  log "new: $($C new -s "$NAME" $GPUFLAG 2>&1 | grep -v -i update | tail -1)"
-  has_session "$NAME" || { STATUS="session not created"; exit 1; }
+  # From here on a session may exist whatever `new` printed: finish() stops it unless a good
+  # listing shows it absent.
   CREATED=1
+  log "new: $(tmo 300 $C new -s "$NAME" $GPUFLAG 2>&1 | grep -v -i update | tail -1)"
+  st=$(session_state "$NAME")
+  [ "$st" = present ] || { STATUS="session not created ($st)"; [ "$st" = absent ] && CREATED=0; exit 1; }
   probe=$(SSH 'nvidia-smi -L 2>/dev/null || echo NO_GPU; python3 -V; nproc' 2>&1)
   log "runtime: $(echo "$probe" | tr '\n' ' ')"
   case $GPU in cpu|CPU) ;; *) echo "$probe" | grep -q '^GPU ' || { STATUS="no GPU on runtime"; exit 1; } ;; esac
   log "copy"
   printf '%s\n' "$PROJECT" > "$WORK_DIR/PROJECT"
-  SCP "$BUNDLE" "$CJ/lib/launch_common.py" "$WORK_DIR/PROJECT" "$LP" $EXTRA root@colab:/content/ || { STATUS="copy failed"; exit 1; }
+  SCP "$COPY_TIMEOUT" "$BUNDLE" "$CJ/lib/launch_common.py" "$WORK_DIR/PROJECT" "$LP" $EXTRA root@colab:/content/ || { STATUS="copy failed"; exit 1; }
   log "launch: $(SSH "cd /content && python3 /content/$LB" 2>&1 | tail -2 | tr '\n' ' ')"
   STATUS="running"
 fi
@@ -118,16 +158,21 @@ mkdir -p "$OUT"; t0=$(date +%s)
 while :; do
   sleep "$POLL_S"
   # never ssh to a session the server no longer has: `colab ssh` would re-create it (billing)
-  if ! has_session "$NAME"; then
-    log "session $NAME is gone from the server (reclaimed? did this machine sleep?)"; STATUS="session vanished"; GONE=1; break
-  fi
+  case $(session_state "$NAME") in
+    absent) log "session $NAME is gone from the server (reclaimed? did this machine sleep?)"; STATUS="session vanished"; GONE=1; break ;;
+    unknown) log "colab sessions failed; skipping this poll (no ssh to a session that may be gone)"
+             [ $(( $(date +%s) - t0 )) -gt $((CAP_MIN * 60)) ] && { log "cap of $CAP_MIN min reached"; STATUS="cap reached"; break; }
+             continue ;;
+  esac
   others_seen
   tail=$(SSH "f=\$(ls -t /content/$PROJECT/results/run_*.log 2>/dev/null | head -1); [ -n \"\$f\" ] && { echo \"[\$f]\"; tail -5 \"\$f\"; } || { echo 'no run log yet'; tail -3 /content/job.*.stderr 2>/dev/null; }" 2>&1)
   log "poll:"; echo "$tail" | sed 's/^/    /'
-  SCP -r "root@colab:/content/$PROJECT/results/." "$OUT/" 2>/dev/null || log "  (copy-back failed this poll)"
+  if [ "$COPY_EACH_POLL" = 1 ]; then
+    SCP 600 -r "root@colab:/content/$PROJECT/results/." "$OUT/" 2>/dev/null || log "  (copy-back failed this poll)"
+  fi
   if echo "$tail" | grep -q "^EXIT="; then STATUS=$(echo "$tail" | grep "^EXIT=" | tail -1); break; fi
   [ $(( $(date +%s) - t0 )) -gt $((CAP_MIN * 60)) ] && { log "cap of $CAP_MIN min reached"; STATUS="cap reached"; break; }
 done
 [ "$GONE" = 1 ] && exit 1
 log "collect"
-SCP -r "root@colab:/content/$PROJECT/results/." "$OUT/" && log "  copied into $OUT" || log "  final copy back failed"
+SCP "$COPY_TIMEOUT" -r "root@colab:/content/$PROJECT/results/." "$OUT/" && log "  copied into $OUT" || log "  final copy back failed"

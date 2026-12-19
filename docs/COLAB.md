@@ -26,7 +26,8 @@ for a log line that never came. Everything below is arranged so a session cannot
 - The ssh key `~/.ssh/colab_ed25519` exists, has no passphrase, and is used only for Colab. The
   CLI sends its public half to the runtime when it creates the bridge. (The CLI looks only for
   `~/.ssh/id_ed25519` and `id_ecdsa` by default, so the key is always passed explicitly.)
-- The account allows **two concurrent sessions**. Run `colab sessions` before `colab new`.
+- How many sessions run at once is not settled; see "Concurrent sessions" below. Run `colab
+  sessions` before `colab new`.
 - `colab skill` prints Google's own usage guide for agents; `colab readme` the package README.
 
 ## 1. The ssh bridge is the way in
@@ -165,6 +166,21 @@ the ssh route.
 5. scp results back. `colab stop -s NAME`. `colab sessions` shows it gone. `colab usage` again.
 6. Write the environment record, the units spent and the incidents into the result set's notes.
 
+## Concurrent sessions: what has been seen
+
+Dated observations on one account; no rule is established, and the limit may have changed or
+may depend on the GPU type and on availability.
+
+- 2026-10-13, watershed: a T4 (`ws-t4`) and a G4 (`ws-g4`) ran together from 22:47 to 23:28,
+  then the G4 alone; created by `real_run.sh` in one go (watershed `results/colab-real/NOTES.md`).
+- 2026-12-08, SHITViT: a second `colab new --gpu T4` while a T4 ran was refused ("Allocation
+  refused (precondition failed)").
+- 2026-12-19, gtrsnipe: a T4 refused twice while another project's T4 ran; a CPU session
+  started alongside it.
+
+So T4 + G4 and T4 + CPU have both run together; T4 + T4 has been refused. Treat a refusal as
+normal: the driver ends with "session not created" and bills nothing.
+
 ## Lessons, 2026-12-08
 
 - **One GPU session at a time** on this account: a second `colab new --gpu T4` while one runs is
@@ -221,6 +237,26 @@ the ssh route.
   project's training code; the tooling can only make it cheap to run first.
 - **Dry-run every launcher**: `python3 bin/dryrun.py jobs/launch_x.py PROJECT` prints the exact
   bash the VM will run and checks it with `bash -n`.
+
+## Lessons from watershed, folded in 2026-12-19
+
+- **A failed `colab sessions` is not an answer.** From watershed's laptop about one CLI call in
+  three hung or dropped (2026-10/11). The driver used to read any failed listing as "no such
+  session": right after `colab new` that made it exit without stopping the session it had just
+  created, and during a poll it called a live session "vanished" and skipped the stop. Both leave
+  a session billing. The driver now retries the listing, treats a failure as "unknown" (skip the
+  poll; stop anyway at the end), and confirms the stop with a good listing.
+  `tests/test_run_job.sh` covers both cases with a stub CLI.
+- **Every remote call needs a kill timer.** `--timeout` on `colab exec` did not end hung calls in
+  watershed, and the 2026-12-08 driver hung in scp. The driver wraps each `colab`, ssh and scp
+  call in `tmo` (perl `alarm` then `exec`, so it works in `$(...)` without a stray sleeper holding
+  the pipe open; a `( sleep N; kill $p ) &` watchdog does hold it open unless its output is
+  redirected), and ssh/scp carry `ServerAliveInterval` and `ConnectTimeout`.
+- **Large results and per-poll copy-back.** watershed writes rendered audio under `results/` and
+  copies back to a spinning disk. `COPY_EACH_POLL=0` copies only at the end.
+- **ffmpeg is part of the environment** when codec or filter results are reported: Colab had
+  6.1 while the laptop had MacPorts 9.0, and watershed never mixes numbers from the two.
+  `environment` records `ffmpeg -version` when ffmpeg is present.
 
 ## Lessons from gtrsnipe, 2026-11-20 to 2026-12-19
 

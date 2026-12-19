@@ -22,8 +22,11 @@ Inside the script:
                   then `wait_for DEST.ok MINUTES` before using the file.
   wait_for FILE MINUTES
                   waits until FILE exists, printing a line every minute; fails after MINUTES.
-  environment TAG writes results/environment_<TAG>.txt (python, torch if present, GPU, pip
-                  freeze, BUILD stamp).
+  environment TAG writes results/environment_<TAG>.txt (python, torch if present, GPU, ffmpeg if
+                  present, pip freeze, BUILD stamp).
+
+Files sent with the driver's EXTRA="..." land in /content as they are; a data archive is unpacked
+by the job itself, e.g. `unzip -qo /content/data.zip -d .` as its first step.
 
 The launch is idempotent per tag: /content/job.<tag>.started marks it, so re-running the launcher
 after a dropped connection prints "already launched" instead of starting a second copy. Results
@@ -74,6 +77,7 @@ environment() {
   (echo "--- $1 ---"; date -u +%Y-%m-%dT%H:%M:%SZ; python -V
    python -c "import torch; print('torch', torch.__version__, '| cuda', torch.version.cuda, torch.cuda.is_available(), '|', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu', '| threads', torch.get_num_threads())" 2>/dev/null || echo "no torch"
    nvidia-smi -L 2>/dev/null || echo "no nvidia-smi"; echo "cpus $(nproc)"; free -g | head -2
+   command -v ffmpeg >/dev/null && ffmpeg -version | head -1   # codec results depend on the build
    cat BUILD 2>/dev/null || echo "no BUILD stamp: bundle made without bin/bundle.sh"
    echo "--- pip freeze ---"; pip freeze) > results/environment_$1.txt 2>&1
 }
