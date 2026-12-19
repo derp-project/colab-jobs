@@ -56,7 +56,7 @@ driver died and whose session is gone: `sh $P/bin/ledger_row.sh NAME GPU STATUS 
 
 `sh tests/test_launch_common.sh` (no VM): the example launcher dry-runs to valid bash, and the
 `run`, `fetch` and `wait_for` helpers behave. `sh tests/test_run_job.sh` (no VM, about 10 s): the
-driver against stub `colab`/`ssh`/`scp`, including a `colab sessions` that fails right after
+driver against stub `colab`/`ssh`/`scp`, including a session listed only as `[?]` at the stop, and a `colab sessions` that fails right after
 `new` and during a poll (both leaked a billing session before 2026-12-19).
 
 ## Not yet

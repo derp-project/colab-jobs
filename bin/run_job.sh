@@ -76,6 +76,8 @@ session_state() {
   if printf '%s\n' "$SESSIONS_OUT" | names_in | grep -qxF -- "$1"; then echo present; else echo absent; fi
 }
 names_in() { sed -n 's/^\[\([^]]*\)\].*/\1/p'; }   # exact names, matched whole (never grep -w)
+# Sessions the CLI cannot match to its local store list as "[?] <endpoint> | ...", not by name.
+unnamed_in() { sed -n 's/^\[?\] *\([^ |]*\).*/\1/p'; }
 session_names() { list_sessions && printf '%s\n' "$SESSIONS_OUT" | names_in; }
 CREATED=0; GONE=0; STATUS="not started"; T_START=$(date +%s)
 
@@ -94,6 +96,8 @@ others_seen() {   # other projects' sessions now, merged into OTHERS_SEEN (they 
   done
 }
 OTHERS_SEEN=""; others_seen
+# Unnamed sessions already there at the start belong to someone else (e.g. another machine).
+UNNAMED_START=""; list_sessions && UNNAMED_START=$(printf '%s\n' "$SESSIONS_OUT" | unnamed_in | tr '\n' ' ')
 
 if [ "$REATTACH" = 1 ]; then
   st=$(session_state "$NAME")
@@ -130,6 +134,20 @@ finish() {
       log "  session $NAME is $st after stop; trying again"; sleep 20
     done
     [ "$st" = absent ] || { log "STOP NOT CONFIRMED for $NAME: stop it by hand ($C stop -s $NAME)"; STATUS="$STATUS; STOP NOT CONFIRMED"; }
+    # "absent" by name is not proof: if the CLI lost NAME from its local store, the session lists
+    # as [?], `colab stop -s NAME` fails ("not found"), and it keeps billing. An unnamed session
+    # that appeared during this run may be ours: do not call the stop confirmed.
+    if [ "$st" = absent ] && list_sessions; then
+      new_unnamed=""
+      for e in $(printf '%s\n' "$SESSIONS_OUT" | unnamed_in); do
+        case " $UNNAMED_START " in *" $e "*) ;; *) new_unnamed="$new_unnamed $e" ;; esac
+      done
+      if [ -n "$new_unnamed" ]; then
+        log "STOP NOT CONFIRMED for $NAME: not listed by name, but unnamed session(s) appeared during this run:$new_unnamed"
+        log "  if one is $NAME, stop it from the web UI (colab.research.google.com, Runtime > Manage sessions)"
+        STATUS="$STATUS; STOP NOT CONFIRMED (unnamed:$new_unnamed)"
+      fi
+    fi
   fi
   log "sessions now: $(session_names | tr '\n' ' ')"
   others_seen

@@ -298,3 +298,16 @@ free-form `usage.txt`) for three dettato transcription runs, before this reposit
 - **Out of memory on a T4 (15 GB) with 7-minute audio** in one stage of a multi-model pipeline
   (dettato's drum transcriber on a solo guitar recording). Long inputs need a memory check per
   stage, not per job; skipping the stage (an environment switch) was the fix.
+
+## A session listed as `[?]` (2026-12-19)
+
+`colab sessions` names a session only if the CLI's local store (`~/.config/colab-cli`, shared by
+every project on the machine) still has it; otherwise it lists as `[?] <endpoint>`. The store
+itself is file-locked, so concurrent drivers do not corrupt it, but a session can still lose its
+local entry: a prune after a bad server response, or a session created on another machine. If
+that happens to the driver's own session, the name looks "absent", `colab stop -s NAME` fails
+with "not found", and the session keeps billing. The driver therefore records the `[?]` sessions
+present at its start (someone else's) and, if a new one has appeared by the time it stops, ends
+with `STOP NOT CONFIRMED (unnamed: <endpoint>)` instead of reporting the stop confirmed. Stop such
+a session from the web UI (Runtime > Manage sessions). Only the stop checks this: during polls a
+`[?]` session is ignored, so another machine's session cannot stall a job.

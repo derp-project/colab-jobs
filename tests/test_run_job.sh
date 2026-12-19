@@ -16,8 +16,11 @@ case \$1 in
             if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > \$F; echo "HTTP 503" >&2; exit 1; fi
             cat \$S ;;
   usage) echo "Current balance: 100.00" ;;
-  new) echo "[\$3] stub-id | Hardware: T4" >> \$S; [ -f $T/fail_after_new ] && echo 3 > \$F; echo created ;;
-  stop) grep -v "^\[\$3\]" \$S > \$S.n; mv \$S.n \$S; echo stopped ;;
+  new) if [ -f $T/orphan_on_new ]; then echo "[?] orphan-\$3 | Hardware: T4" >> \$S   # CLI lost it from its local store
+       else echo "[\$3] stub-id | Hardware: T4" >> \$S; fi
+       [ -f $T/fail_after_new ] && echo 3 > \$F; echo created ;;
+  stop) grep -q "^\[\$3\]" \$S || { echo "[colab] Session '\$3' not found."; exit 1; }
+        grep -v "^\[\$3\]" \$S > \$S.n; mv \$S.n \$S; echo stopped ;;
   *) exit 0 ;;
 esac
 SH
@@ -35,7 +38,7 @@ printf '#!/bin/sh\nexit 0\n' > "$T/bin/scp"
 chmod +x "$T/bin/colab" "$T/bin/ssh" "$T/bin/scp"
 echo 'x = 1' > "$T/proj/pkg/m.py"; echo 'print(1)' > "$T/proj/jobs/launch_x.py"
 printf 'PROJECT=p\nBUNDLE_PATHS="pkg"\nSESSION_PREFIX=t-\n' > "$T/proj/colab-jobs.conf"
-echo "[other-project] id | Hardware: CPU" > "$T/sessions"
+printf '[other-project] id | Hardware: CPU\n[?] foreign-endpoint | Hardware: CPU\n' > "$T/sessions"   # [?]: another machine's
 
 drive() {  # drive NAME: one driver run; prints the ledger's last row
   (cd "$T/proj" && PATH="$T/bin:$PATH" COLAB_CLI="$T/bin/colab" POLL_S=1 SESSIONS_RETRY_S=0 CLI_TIMEOUT=3 SSH_TIMEOUT=3 \
@@ -51,6 +54,7 @@ check "normal run ends EXIT=0" 'echo "$row" | grep -q "EXIT=0"'
 check "normal run stops its session" '! alive t-a'
 check "other project's session left alone" 'alive other-project'
 check "shared balance marked" 'echo "$row" | grep -q "spent shared with: other-project"'
+check "an unnamed session present from the start does not block the stop confirmation" '! echo "$row" | grep -q "NOT CONFIRMED"'
 
 touch "$T/fail_after_new"; row=$(drive t-b); rm -f "$T/fail_after_new" "$T/fail_sessions"
 check "sessions failing after new: still stopped" '! alive t-b'
@@ -63,6 +67,10 @@ check "sessions failing in a poll: job collected, session stopped" 'echo "$row" 
 t0=$(date +%s); touch "$T/hang_sessions" "$T/hang_poll"; row=$(drive t-d)
 check "hung sessions call and hung poll (ssh plus a child on the pipe): killed, run completes" \
   'echo "$row" | grep -q "EXIT=0" && ! alive t-d && [ $(( $(date +%s) - t0 )) -lt 60 ]'
+
+touch "$T/orphan_on_new"; row=$(drive t-e); rm -f "$T/orphan_on_new"
+check "own session listed only as [?]: stop not reported as confirmed" \
+  'echo "$row" | grep -q "STOP NOT CONFIRMED (unnamed: orphan-t-e)" && grep -q "^\[?\] orphan-t-e" "$T/sessions"'
 
 (cd "$T/proj" && PATH="$T/bin:$PATH" COLAB_CLI="$T/bin/colab" sh "$CJ/bin/run_job.sh" other-project T4 launch_x.py out x > "$T/d.log" 2>&1)
 check "refuses a name without the prefix" 'grep -q "must start with" "$T/d.log" && alive other-project'
