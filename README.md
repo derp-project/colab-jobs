@@ -35,7 +35,7 @@ commit). See `examples/launch_example.py`.
 ## Use
 
 ```sh
-P=/Volumes/LAMF/src/colab-jobs                   # wherever this repository lives
+P=~/src/colab-jobs                               # wherever this repository lives
 python3 $P/bin/dryrun.py jobs/launch_x.py myproject     # see the script the VM will run
 sh $P/bin/run_job.sh myp-x T4 launch_x.py results/colab/2026-12-19-x "what this run is for"
 ```

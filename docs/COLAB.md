@@ -178,8 +178,11 @@ may depend on the GPU type and on availability.
 - 2026-12-19, gtrsnipe: a T4 refused twice while another project's T4 ran; a CPU session
   started alongside it.
 
-So T4 + G4 and T4 + CPU have both run together; T4 + T4 has been refused. Treat a refusal as
-normal: the driver ends with "session not created" and bills nothing.
+So T4 + G4 and T4 + CPU have both run together; T4 + T4 has been refused. The account owner's
+reading (2026-12-19): on this tier Google grants or refuses a further GPU session according to
+current load, so with spare capacity a second GPU may be granted, and when it is strained any
+additional session may be limited to CPU. That fits all three observations. Treat a refusal as
+normal: the driver ends with "session not created" and bills nothing; retry later or run on CPU.
 
 ## Lessons, 2026-12-08
 
