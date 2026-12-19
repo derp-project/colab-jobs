@@ -44,19 +44,28 @@ CAP_MIN=${CAP_MIN:-120}; POLL_S=${POLL_S:-120}; EXTRA=${EXTRA:-}; REATTACH=${REA
 COPY_EACH_POLL=${COPY_EACH_POLL:-1}; COPY_TIMEOUT=${COPY_TIMEOUT:-1800}
 C=${COLAB_CLI:-$HOME/.venv/bin/colab}; K=${COLAB_SSH_KEY:-$HOME/.ssh/colab_ed25519}
 BUNDLE=$WORK_DIR/$PROJECT.zip; STATE=$WORK_DIR/colab-$NAME.state
-# tmo SECONDS CMD...: run CMD (an executable, not a shell function), killed after SECONDS. perl's
-# alarm survives exec, so CMD keeps the pid and `$(...)` returns as soon as it ends.
-tmo() { perl -e '$t = shift; alarm $t; exec @ARGV or exit 127' "$@"; }
-SSH() { tmo 120 sh "$CJ/bin/cssh.sh" "$NAME" "$@"; }
+# tmo SECONDS CMD...: run CMD (an executable, not a shell function) in its own process group and
+# kill the whole group after SECONDS (exit 124), and any stragglers when CMD ends. The group matters:
+# ssh's ProxyCommand (`colab ssh --proxy-mode`) inherits the `$(...)` pipe, so killing ssh alone
+# would leave a hung proxy holding it open and the substitution waiting.
+tmo() {
+  perl -e '$t = shift; $p = fork; die "fork: $!" unless defined $p;
+    if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    setpgrp($p, $p); $SIG{ALRM} = sub { kill "KILL", -$p; exit 124 }; alarm $t;
+    waitpid($p, 0); $rc = $?; alarm 0; kill "TERM", -$p;
+    exit($rc & 127 ? 128 + ($rc & 127) : $rc >> 8)' "$@"
+}
+CLI_TIMEOUT=${CLI_TIMEOUT:-60}; SSH_TIMEOUT=${SSH_TIMEOUT:-120}
+SSH() { tmo "$SSH_TIMEOUT" sh "$CJ/bin/cssh.sh" "$NAME" "$@"; }
 SSHOPTS="-o ConnectTimeout=60 -o ServerAliveInterval=30 -o ServerAliveCountMax=4"
 SCP() { t=$1; shift; tmo "$t" scp -q -i "$K" -o "ProxyCommand=$C ssh --proxy-mode -s $NAME -i $K" $SSHOPTS -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$@"; }
 log() { echo "$(date '+%H:%M:%S') $*"; }
-balance() { tmo 60 $C usage 2>/dev/null | sed -n 's/^Current balance: \([0-9.]*\).*/\1/p'; }
+balance() { tmo "$CLI_TIMEOUT" $C usage 2>/dev/null | sed -n 's/^Current balance: \([0-9.]*\).*/\1/p'; }
 # The session list, or failure. Three tries, so one dropped call is not taken for an answer.
 SESSIONS_OUT=""
 list_sessions() {
   for _i in 1 2 3; do
-    SESSIONS_OUT=$(tmo 60 $C sessions 2>&1) && return 0
+    SESSIONS_OUT=$(tmo "$CLI_TIMEOUT" $C sessions 2>&1) && return 0
     sleep "${SESSIONS_RETRY_S:-10}"
   done
   return 1
@@ -111,7 +120,10 @@ command -v caffeinate >/dev/null 2>&1 && { caffeinate -ims -w $$ & }
 
 finish() {
   trap - EXIT INT TERM HUP
-  if [ $CREATED = 1 ] && [ $GONE = 0 ]; then
+  # Stop even a session the listing calls gone: `colab stop` never creates one (unlike ssh), and
+  # the listing can be wrong (with an empty local store and failed auth the CLI prints "No active
+  # sessions found on server." and exits 0; a session missing from the local store lists as [?]).
+  if [ $CREATED = 1 ]; then
     for _i in 1 2 3; do
       log "stop: $(tmo 180 $C stop -s "$NAME" 2>&1 | grep -v -i update | tail -1)"
       st=$(session_state "$NAME"); [ "$st" = absent ] && break
@@ -143,7 +155,7 @@ if [ "$REATTACH" != 1 ]; then
   CREATED=1
   log "new: $(tmo 300 $C new -s "$NAME" $GPUFLAG 2>&1 | grep -v -i update | tail -1)"
   st=$(session_state "$NAME")
-  [ "$st" = present ] || { STATUS="session not created ($st)"; [ "$st" = absent ] && CREATED=0; exit 1; }
+  [ "$st" = present ] || { STATUS="session not created ($st)"; exit 1; }   # finish() still stops it
   probe=$(SSH 'nvidia-smi -L 2>/dev/null || echo NO_GPU; python3 -V; nproc' 2>&1)
   log "runtime: $(echo "$probe" | tr '\n' ' ')"
   case $GPU in cpu|CPU) ;; *) echo "$probe" | grep -q '^GPU ' || { STATUS="no GPU on runtime"; exit 1; } ;; esac

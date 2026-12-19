@@ -245,13 +245,21 @@ normal: the driver ends with "session not created" and bills nothing.
   session": right after `colab new` that made it exit without stopping the session it had just
   created, and during a poll it called a live session "vanished" and skipped the stop. Both leave
   a session billing. The driver now retries the listing, treats a failure as "unknown" (skip the
-  poll; stop anyway at the end), and confirms the stop with a good listing.
+  poll), confirms the stop with a good listing, and runs `colab stop` on its own session at the
+  end even when the listing calls it gone: `stop` never creates a session (only `ssh` does), and
+  the listing can be wrong while exiting 0. In CLI 0.8.1 (`colab_cli/common.py`,
+  `sync_sessions`), when the local session store is empty and authentication fails, `colab
+  sessions` prints "No active sessions found on server." with exit status 0; and a server session
+  missing from the local store lists as `[?]`, not by name.
   `tests/test_run_job.sh` covers both cases with a stub CLI.
 - **Every remote call needs a kill timer.** `--timeout` on `colab exec` did not end hung calls in
   watershed, and the 2026-12-08 driver hung in scp. The driver wraps each `colab`, ssh and scp
-  call in `tmo` (perl `alarm` then `exec`, so it works in `$(...)` without a stray sleeper holding
-  the pipe open; a `( sleep N; kill $p ) &` watchdog does hold it open unless its output is
-  redirected), and ssh/scp carry `ServerAliveInterval` and `ConnectTimeout`.
+  call in `tmo`, which runs the command in its own process group and kills the group: ssh's
+  ProxyCommand (`colab ssh --proxy-mode`) inherits the `$(...)` pipe, so killing ssh alone leaves a
+  hung proxy holding it and the substitution waiting. (A `( sleep N; kill $p ) &` watchdog has the
+  same problem with its own sleeper unless its output is redirected.) ssh/scp also carry
+  `ServerAliveInterval` and `ConnectTimeout`. The stub test includes a hung ssh with a child on
+  the pipe.
 - **Large results and per-poll copy-back.** watershed writes rendered audio under `results/` and
   copies back to a spinning disk. `COPY_EACH_POLL=0` copies only at the end.
 - **ffmpeg is part of the environment** when codec or filter results are reported: Colab had

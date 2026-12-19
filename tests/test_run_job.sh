@@ -2,7 +2,8 @@
 # Driver checks with no VM: bin/run_job.sh against stub `colab`, `ssh` and `scp` on PATH, in a
 # throwaway project. Covers the normal path and the two ways a flaky `colab sessions` used to leak
 # a billing session: failing right after `colab new` (the driver gave up without stopping it) and
-# failing during a poll (the driver called the live session "vanished" and skipped the stop).
+# failing during a poll (the driver called the live session "vanished" and skipped the stop); and
+# hung calls, including an ssh whose child keeps the output pipe open.
 set -u
 CJ=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/proj/jobs" "$T/proj/pkg"
@@ -10,7 +11,8 @@ cat > "$T/bin/colab" <<SH
 #!/bin/sh
 S=$T/sessions; F=$T/fail_sessions; touch \$S
 case \$1 in
-  sessions) n=\$(cat \$F 2>/dev/null || echo 0)
+  sessions) [ -f $T/hang_sessions ] && { rm -f $T/hang_sessions; sleep 300; }
+            n=\$(cat \$F 2>/dev/null || echo 0)
             if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > \$F; echo "HTTP 503" >&2; exit 1; fi
             cat \$S ;;
   usage) echo "Current balance: 100.00" ;;
@@ -25,7 +27,8 @@ for a; do last=\$a; done
 case \$last in
   *nvidia-smi*) echo "GPU 0: Tesla T4"; echo "Python 3.13"; echo 2 ;;
   *python3\ /content/*) [ -f $T/fail_after_launch ] && echo 3 > $T/fail_sessions; echo "launched x"; echo __OK__ ;;
-  *run_\*.log*) echo "[/content/p/results/run_x.log]"; echo "EXIT=0" ;;
+  *run_\*.log*) if [ -f $T/hang_poll ]; then rm -f $T/hang_poll; sleep 300 & sleep 300; fi   # ssh hung, plus a child holding the pipe
+             echo "[/content/p/results/run_x.log]"; echo "EXIT=0" ;;
 esac
 SH
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/scp"
@@ -35,7 +38,7 @@ printf 'PROJECT=p\nBUNDLE_PATHS="pkg"\nSESSION_PREFIX=t-\n' > "$T/proj/colab-job
 echo "[other-project] id | Hardware: CPU" > "$T/sessions"
 
 drive() {  # drive NAME: one driver run; prints the ledger's last row
-  (cd "$T/proj" && PATH="$T/bin:$PATH" COLAB_CLI="$T/bin/colab" POLL_S=1 SESSIONS_RETRY_S=0 \
+  (cd "$T/proj" && PATH="$T/bin:$PATH" COLAB_CLI="$T/bin/colab" POLL_S=1 SESSIONS_RETRY_S=0 CLI_TIMEOUT=3 SSH_TIMEOUT=3 \
      sh "$CJ/bin/run_job.sh" "$1" T4 launch_x.py out "stub $1" > "$T/$1.log" 2>&1)
   tail -1 "$T/proj/docs/colab-ledger.md"
 }
@@ -56,6 +59,10 @@ check "sessions failing after new: row says unknown" 'echo "$row" | grep -q "ses
 touch "$T/fail_after_launch"; row=$(drive t-c); rm -f "$T/fail_after_launch" "$T/fail_sessions"
 check "sessions failing in a poll: not called vanished" '! grep -q vanished "$T/t-c.log" && grep -q "skipping this poll" "$T/t-c.log"'
 check "sessions failing in a poll: job collected, session stopped" 'echo "$row" | grep -q "EXIT=0" && ! alive t-c'
+
+t0=$(date +%s); touch "$T/hang_sessions" "$T/hang_poll"; row=$(drive t-d)
+check "hung sessions call and hung poll (ssh plus a child on the pipe): killed, run completes" \
+  'echo "$row" | grep -q "EXIT=0" && ! alive t-d && [ $(( $(date +%s) - t0 )) -lt 60 ]'
 
 (cd "$T/proj" && PATH="$T/bin:$PATH" COLAB_CLI="$T/bin/colab" sh "$CJ/bin/run_job.sh" other-project T4 launch_x.py out x > "$T/d.log" 2>&1)
 check "refuses a name without the prefix" 'grep -q "must start with" "$T/d.log" && alive other-project'

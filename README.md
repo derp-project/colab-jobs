@@ -46,8 +46,10 @@ variables: `CAP_MIN` (default 120), `POLL_S` (120), `EXTRA="file ..."` (more fil
 `REATTACH=1` (resume a job whose driver died while the session lives on), `COPY_EACH_POLL=0` (copy
 `results/` back only at the end, for jobs that write large files there; also settable in
 `colab-jobs.conf`), `COPY_TIMEOUT` (seconds allowed for the first copy and the last, default 1800).
-Every `colab`, ssh and scp call has a kill timer, and a `colab sessions` that fails counts as
-"unknown", never as "the session is gone", so a flaky CLI cannot make the driver skip the stop. After a session whose
+Every `colab`, ssh and scp call has a kill timer (`CLI_TIMEOUT`, default 60 s; `SSH_TIMEOUT`, 120 s)
+that kills its whole process group. A `colab sessions` that fails counts as "unknown", never as
+"the session is gone", and the driver runs `colab stop` on its own session at the end whatever the
+listing said (`stop` never creates a session; `ssh` would). After a session whose
 driver died and whose session is gone: `sh $P/bin/ledger_row.sh NAME GPU STATUS PURPOSE`.
 
 ## Tests
