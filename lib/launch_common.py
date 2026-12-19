@@ -72,7 +72,7 @@ wait_for() {
 }
 environment() {
   (echo "--- $1 ---"; date -u +%Y-%m-%dT%H:%M:%SZ; python -V
-   python -c "import torch; print('torch', torch.__version__, '| cuda', torch.version.cuda, torch.cuda.is_available(), '|', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu')" 2>/dev/null || echo "no torch"
+   python -c "import torch; print('torch', torch.__version__, '| cuda', torch.version.cuda, torch.cuda.is_available(), '|', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu', '| threads', torch.get_num_threads())" 2>/dev/null || echo "no torch"
    nvidia-smi -L 2>/dev/null || echo "no nvidia-smi"; echo "cpus $(nproc)"; free -g | head -2
    cat BUILD 2>/dev/null || echo "no BUILD stamp: bundle made without bin/bundle.sh"
    echo "--- pip freeze ---"; pip freeze) > results/environment_$1.txt 2>&1

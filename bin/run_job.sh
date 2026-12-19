@@ -28,6 +28,9 @@ CJ=$(cd "$(dirname "$0")/.." && pwd)                     # this tool's repositor
 : "${PROJECT:?set PROJECT in colab-jobs.conf}" "${BUNDLE_PATHS:?set BUNDLE_PATHS in colab-jobs.conf}"
 LEDGER=${LEDGER:-docs/colab-ledger.md}; JOBS_DIR=${JOBS_DIR:-jobs}; WORK_DIR=${WORK_DIR:-work}
 SESSION_PREFIX=${SESSION_PREFIX:-}
+# The prefix is what keeps projects that share an account out of each other's sessions: with an
+# empty one every session counts as this project's, so refuse to run without it.
+[ -n "$SESSION_PREFIX" ] || { echo "set SESSION_PREFIX in colab-jobs.conf (e.g. myp-)" >&2; exit 2; }
 [ $# -eq 5 ] || { echo "usage: $0 NAME GPU LAUNCHER OUT PURPOSE" >&2; exit 2; }
 NAME=$1; GPU=$2; LAUNCHER=$3; OUT=$4; PURPOSE=$5
 CAP_MIN=${CAP_MIN:-120}; POLL_S=${POLL_S:-120}; EXTRA=${EXTRA:-}; REATTACH=${REATTACH:-0}
@@ -49,6 +52,12 @@ mkdir -p "$WORK_DIR" "$(dirname "$LEDGER")"
 # The account may be shared with other projects: list their sessions, never touch them.
 others=$($C sessions 2>&1 | sed -n 's/^\[\([^]]*\)\].*/\1/p' | grep -v -- "^$SESSION_PREFIX" | tr '\n' ' ')
 [ -n "$others" ] && log "note: other sessions on this account (left alone): $others"
+others_seen() {   # other projects' sessions now, merged into OTHERS_SEEN (they share the balance)
+  for o in $($C sessions 2>&1 | sed -n 's/^\[\([^]]*\)\].*/\1/p' | grep -v -- "^$SESSION_PREFIX"); do
+    case " $OTHERS_SEEN " in *" $o "*) ;; *) OTHERS_SEEN="$OTHERS_SEEN $o" ;; esac
+  done
+}
+OTHERS_SEEN=""; others_seen
 
 if [ "$REATTACH" = 1 ]; then
   has_session "$NAME" || { echo "session $NAME does not exist; nothing to reattach to" >&2; exit 2; }
@@ -74,6 +83,10 @@ finish() {
     log "stop: $($C stop -s "$NAME" 2>&1 | grep -v -i update | tail -1)"
   fi
   log "sessions now: $($C sessions 2>&1 | grep '^\[' | tr '\n' ' ')"
+  others_seen
+  # Colab reports one balance per account: while another project's session ran, "Spent" includes
+  # its units too. Say so in the row rather than leave a wrong figure unmarked.
+  [ -n "$OTHERS_SEEN" ] && STATUS="$STATUS; spent shared with:$OTHERS_SEEN"
   B1=$(balance); mins=$(( ($(date +%s) - T_START + 59) / 60 ))
   delta=$(awk -v a="$B0" -v b="$B1" 'BEGIN{ if (b=="" || a=="?") print "?"; else printf "%.2f", a-b }')
   log "balance $B0 -> ${B1:-?} (spent $delta; the figure can lag, the next run's 'before' settles it)"
@@ -108,6 +121,7 @@ while :; do
   if ! has_session "$NAME"; then
     log "session $NAME is gone from the server (reclaimed? did this machine sleep?)"; STATUS="session vanished"; GONE=1; break
   fi
+  others_seen
   tail=$(SSH "f=\$(ls -t /content/$PROJECT/results/run_*.log 2>/dev/null | head -1); [ -n \"\$f\" ] && { echo \"[\$f]\"; tail -5 \"\$f\"; } || { echo 'no run log yet'; tail -3 /content/job.*.stderr 2>/dev/null; }" 2>&1)
   log "poll:"; echo "$tail" | sed 's/^/    /'
   SCP -r "root@colab:/content/$PROJECT/results/." "$OUT/" 2>/dev/null || log "  (copy-back failed this poll)"

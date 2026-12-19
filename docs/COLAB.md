@@ -221,3 +221,33 @@ the ssh route.
   project's training code; the tooling can only make it cheap to run first.
 - **Dry-run every launcher**: `python3 bin/dryrun.py jobs/launch_x.py PROJECT` prints the exact
   bash the VM will run and checks it with `bash -n`.
+
+## Lessons from gtrsnipe, 2026-11-20 to 2026-12-19
+
+gtrsnipe drove Colab by hand (a copy of `cssh.sh`, a `job.sh` per run, a polling loop, a
+free-form `usage.txt`) for three dettato transcription runs, before this repository existed.
+
+- **The one-GPU limit is per account, not per project.** On 2026-12-19 a T4 was refused twice
+  because another project's T4 session (`shv-bnstat2`) was running. The job went to a CPU runtime
+  instead. A driver that is refused a GPU should say whose session holds it (the "other sessions"
+  line does).
+- **The balance is shared too, so "Spent" can include another project's units.** The CPU job's
+  before/after figures included that T4's units (1.07/h against the CPU's 0.08/h) for as long as
+  the two overlapped, so the delta overstated gtrsnipe's spend by an unknown amount. `run_job.sh` now notes in the ledger row's status any
+  other session seen at the start, at any poll or at the end ("spent shared with: ..."). Treat
+  such a row's Spent as an upper bound; estimate from wall time x the rate instead.
+- **Name every session with the project's prefix, ad hoc ones included.** A hand-made session
+  named `baseline-cpu` looked like a stray to another project's Claude session, which had to ask
+  whose it was. With the prefix rule, an unprefixed name is ambiguous to every project.
+- **A CPU runtime is 2 vCPUs, and torch used 1 thread** (Python 3.13.18, torch 2.14.1+cpu, 12 GB
+  RAM). The model ran at about 12 s per second of audio, 20 to 30 times slower than a T4, at
+  one thirteenth of the hourly rate: about 0.3 CU for this 4-hour job. A CPU runtime is a sensible
+  fallback when no GPU is free and time does not matter, but not a saving. `environment` now prints torch's thread count.
+- **Poll for `EXIT=`, never for a progress line.** A hand-written poller matched a per-file line
+  the job never printed, and would have run to its cap after the job finished. The driver's
+  `EXIT=` trap removes the need to guess.
+- **Upload the job file before launching it.** A hand launch of `bash job.sh` without the scp
+  ended at once with exit 127. The driver copies the launcher in the same step as the bundle.
+- **Out of memory on a T4 (15 GB) with 7-minute audio** in one stage of a multi-model pipeline
+  (dettato's drum transcriber on a solo guitar recording). Long inputs need a memory check per
+  stage, not per job; skipping the stage (an environment switch) was the fix.
